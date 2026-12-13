@@ -22,6 +22,10 @@ public sealed class CanvasControl : Control
     private EditorTool strokeTool;
     private int strokeSize;
     private SmudgeBrush? smudge;
+    private bool selecting;
+    private bool movingSelection;
+    private PixelRegion? selectionBeforeGesture;
+    private Point selectionOffset;
     private float zoom = 16;
     private PointF origin = new(40, 40);
 
@@ -47,6 +51,8 @@ public sealed class CanvasControl : Control
     public bool ShowGrid { get; set; } = true;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool DarkBackground { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public PixelRegion? Selection { get; private set; }
     public int ZoomPercent => (int)Math.Round(zoom * 100);
     public event Action<int>? ColorPicked;
     public event Action<string>? StatusChanged;
@@ -63,13 +69,46 @@ public sealed class CanvasControl : Control
         session.Changed += SessionChanged;
     }
 
-    private void SessionChanged(object? sender, EventArgs e) => RefreshImage();
+    private void SessionChanged(object? sender, EventArgs e)
+    {
+        if (Selection is { } region && (region.Right > session.Document.Width || region.Bottom > session.Document.Height))
+            Selection = null;
+        RefreshImage();
+    }
+
+    public void ClearSelection()
+    {
+        CancelGesture();
+        Selection = null;
+        Invalidate();
+    }
+
+    public void DeleteSelection()
+    {
+        CancelGesture();
+        if (Selection is not { } region) return;
+        session.Apply(document => SelectionOperations.Delete(document, region));
+    }
+
+    public void SelectAll()
+    {
+        CancelGesture();
+        Selection = new PixelRegion(0, 0, session.Document.Width, session.Document.Height);
+        Invalidate();
+    }
+
+    public void Escape()
+    {
+        if (drawing || selecting || movingSelection || panning) CancelGesture();
+        else ClearSelection();
+        SetSpacePan(false);
+    }
 
     public void SetSpacePan(bool pressed)
     {
         // Пробел перед перетаскиванием временно включает руку, не меняя Tool.
         // Во время незавершенного штриха инструмент не переключаем.
-        if (pressed && drawing) return;
+        if (pressed && (drawing || selecting || movingSelection)) return;
         spacePan = pressed;
         if (!pressed && panWithSpace)
         {
@@ -84,7 +123,7 @@ public sealed class CanvasControl : Control
         ? Cursors.Hand : Cursors.Default;
 
     protected override bool IsInputKey(Keys keyData) =>
-        (keyData & Keys.KeyCode) == Keys.Space || base.IsInputKey(keyData);
+        (keyData & Keys.KeyCode) is Keys.Space or Keys.Delete || base.IsInputKey(keyData);
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -129,7 +168,7 @@ public sealed class CanvasControl : Control
 
     private void ZoomAt(float factor, Point anchor)
     {
-        if (drawing || panning) return;
+        if (drawing || panning || selecting || movingSelection) return;
         float next = Math.Clamp(zoom * factor, 0.5f, 64f);
         origin = new PointF(anchor.X - (anchor.X - origin.X) * next / zoom,
             anchor.Y - (anchor.Y - origin.Y) * next / zoom);
@@ -178,6 +217,15 @@ public sealed class CanvasControl : Control
         }
         using var border = new Pen(Color.FromArgb(107, 126, 121));
         graphics.DrawRectangle(border, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        if (Selection is { } region)
+        {
+            if (movingSelection) region = region.Offset(selectionOffset.X, selectionOffset.Y);
+            float x = origin.X + region.X * zoom, y = origin.Y + region.Y * zoom;
+            using var white = new Pen(Color.White, 2);
+            using var black = new Pen(Color.Black) { DashStyle = DashStyle.Dash };
+            graphics.DrawRectangle(white, x, y, region.Width * zoom, region.Height * zoom);
+            graphics.DrawRectangle(black, x, y, region.Width * zoom, region.Height * zoom);
+        }
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -202,7 +250,9 @@ public sealed class CanvasControl : Control
     {
         base.OnMouseDown(e);
         Focus();
-        if (drawing || panning) return;
+        if (drawing || panning || selecting || movingSelection) return;
+        // The editor uses right-click for plugins, not for a secondary-color stroke.
+        if (e.Button == MouseButtons.Right && ContextMenuStrip != null) return;
         if (e.Button == MouseButtons.Middle || ((Tool == EditorTool.Pan || spacePan) && e.Button == MouseButtons.Left))
         {
             panning = true;
@@ -216,6 +266,21 @@ public sealed class CanvasControl : Control
         if (e.Button is not (MouseButtons.Left or MouseButtons.Right)) return;
         var point = PixelAt(e.Location);
         if (!session.Document.Contains(point.X, point.Y)) return;
+        if (Tool == EditorTool.Select)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            selectionBeforeGesture = Selection;
+            startPixel = point;
+            selectionOffset = Point.Empty;
+            movingSelection = Selection?.Contains(point.X, point.Y) == true;
+            selecting = !movingSelection;
+            if (movingSelection) session.BeginEdit();
+            else Selection = PixelRegion.FromCorners(point.X, point.Y, point.X, point.Y);
+            gestureButton = e.Button;
+            Capture = true;
+            Invalidate();
+            return;
+        }
         if (Tool == EditorTool.Picker)
         {
             ColorPicked?.Invoke(session.Document.GetPixel(point.X, point.Y));
@@ -245,7 +310,9 @@ public sealed class CanvasControl : Control
     {
         base.OnMouseMove(e);
         var point = PixelAt(e.Location);
-        StatusChanged?.Invoke(session.Document.Contains(point.X, point.Y) ? $"X {point.X}  /  Y {point.Y}" : "За пределами холста");
+        string position = session.Document.Contains(point.X, point.Y) ? $"X {point.X}  /  Y {point.Y}" : "За пределами холста";
+        if (Selection is { } region) position += $"  |  {region.Width} x {region.Height} px";
+        StatusChanged?.Invoke(position);
         if (panning)
         {
             origin.X += e.X - lastMouse.X;
@@ -253,7 +320,27 @@ public sealed class CanvasControl : Control
             lastMouse = e.Location;
             Invalidate();
         }
+        else if (selecting || movingSelection) UpdateSelection(PixelAt(e.Location, true));
         else if (drawing) UpdateDrawing(PixelAt(e.Location, true));
+    }
+
+    private void UpdateSelection(Point point)
+    {
+        if (selecting)
+        {
+            Selection = PixelRegion.FromCorners(startPixel.X, startPixel.Y, point.X, point.Y);
+        }
+        else if (movingSelection && selectionBeforeGesture is { } region)
+        {
+            // Keep the whole region on the canvas; moving must not silently lose pixels.
+            selectionOffset = new Point(
+                Math.Clamp(point.X - startPixel.X, -region.X, session.Document.Width - region.Right),
+                Math.Clamp(point.Y - startPixel.Y, -region.Y, session.Document.Height - region.Bottom));
+            preview = SelectionOperations.Move(session.Document, region, selectionOffset.X, selectionOffset.Y);
+        }
+        if (Selection is { } selected)
+            StatusChanged?.Invoke($"{selected.Width} x {selected.Height} px");
+        RefreshImage();
     }
 
     private void UpdateDrawing(Point point)
@@ -292,7 +379,22 @@ public sealed class CanvasControl : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if ((!drawing && !panning) || e.Button != gestureButton) return;
+        if ((!drawing && !panning && !selecting && !movingSelection) || e.Button != gestureButton) return;
+        if (selecting || movingSelection)
+        {
+            UpdateSelection(PixelAt(e.Location, true));
+            bool commitMove = movingSelection;
+            if (commitMove && selectionBeforeGesture is { } region)
+            {
+                session.Document.SetPixels(preview!.CopyPixels());
+                Selection = region.Offset(selectionOffset.X, selectionOffset.Y);
+            }
+            selecting = movingSelection = false;
+            selectionBeforeGesture = null;
+            preview = null;
+            if (commitMove) session.CommitEdit();
+            RefreshImage();
+        }
         if (drawing)
         {
             UpdateDrawing(PixelAt(e.Location, true));
@@ -316,6 +418,15 @@ public sealed class CanvasControl : Control
 
     public void CancelGesture()
     {
+        if (selecting || movingSelection)
+        {
+            bool cancelMove = movingSelection;
+            Selection = selectionBeforeGesture;
+            selecting = movingSelection = false;
+            selectionBeforeGesture = null;
+            preview = null;
+            if (cancelMove) session.CancelEdit();
+        }
         if (drawing)
         {
             drawing = false;

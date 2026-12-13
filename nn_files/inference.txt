@@ -1,0 +1,50 @@
+from torchvision.utils import save_image
+import torch
+
+class Diffusion:
+    def __init__(self, betas, device):
+        self.device = device
+        betas = torch.from_numpy(np.asarray(betas, dtype=np.float64)).float().to(device)
+        assert betas.ndim == 1 and (betas > 0).all() and (betas <= 1).all()
+        self.betas = betas
+        self.num_timesteps = int(betas.shape[0])
+        self.alphas = 1.0 - betas
+        self.alphas_cumprod = torch.cumprod(self.alphas, dim=0)
+        self.alphas_cumprod_prev = torch.cat(
+            [torch.tensor([1.0], device=device), self.alphas_cumprod[:-1]], dim=0
+        )
+        self.sqrt_alphas_cumprod = self.alphas_cumprod.sqrt()
+        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1.0 - self.alphas_cumprod)
+
+    def q_sample(self, x_start, t, noise=None):
+        if noise is None:
+            noise = torch.randn_like(x_start)
+        return (_extract_into_tensor(self.sqrt_alphas_cumprod, t, x_start.shape) * x_start
+                + _extract_into_tensor(self.sqrt_one_minus_alphas_cumprod, t, x_start.shape) * noise)
+
+def make_betas(T, start, end, schedule):
+    if schedule == 'linear':
+        return np.linspace(start, end, T)
+    # cosine (Nichol & Dhariwal)
+    s = 0.008
+    t = np.linspace(0, T, T + 1) / T
+    f = np.cos((t + s) / (1 + s) * math.pi / 2) ** 2
+    ac = f / f[0]
+    betas = 1 - ac[1:] / ac[:-1]
+    return np.clip(betas, 1e-8, 0.999)
+
+betas = make_betas(T_STEPS, BETA_START, BETA_END, SCHEDULE)
+diffusion = Diffusion(betas, DEVICE)
+
+n = 1
+y = np.zeros(n, dtype=np.int64)
+alphas_cumprod = diffusion.alphas_cumprod.cpu().numpy()
+
+samples = ddim_sample_onnx(session, alphas_cumprod, y,
+                           shape=(n, 3, 100, 100),
+                           num_steps=50, eta=0.0, cfg=2.0)
+
+samples_t = torch.from_numpy(samples)
+samples_t = (samples_t.clamp(-1, 1) + 1) / 2
+save_image(samples_t, "ddim_onnx_50_cfg2.png", nrow=4)
+print("saved ddim_onnx_50_cfg2_int8.png")

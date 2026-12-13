@@ -9,5 +9,14 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PixelArt.Core/PixelArt.Core.csproj" />
+    <ProjectReference Include="../PixelArt.Generation/PixelArt.Generation.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../nn_files/dit_model_b1.onnx;../../nn_files/dit_model_b1.onnx.data">
+      <Link>nn_files/%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
   </ItemGroup>
 </Project>

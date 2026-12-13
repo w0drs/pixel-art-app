@@ -1,0 +1,39 @@
+DATA = "data"
+IMAGE_SIZE = 100
+OUT = "runs/pixel_p4"
+BATCH_SIZE = 64
+NUM_WORKERS = 2
+EPOCHS = 200
+LR = 1e-4
+SEED = 42
+
+PATCH_SIZE  = 4
+HIDDEN_SIZE = 384
+DEPTH = 12
+NUM_HEADS = 6
+NUM_CLASSES = 1
+CLASS_DROP = 0.1
+LEARN_SIGMA = False
+
+T_STEPS = 1000
+BETA_START = 1e-4
+BETA_END = 0.02
+SCHEDULE = "linear"     # 'linear' | 'cosine'
+
+USE_VAE = False
+VAE_CKPT = None
+VAE_EPOCHS = 5
+LATENT_SIZE = 25
+LATENT_CH = 4
+
+SAVE_EVERY  = 10
+SAMPLE_EVERY = 10
+SAMPLE_CFG = 1.0
+RESUME = None
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
+torch.backends.cudnn.benchmark = True
+
+start_epoch = 0

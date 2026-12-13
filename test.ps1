@@ -9,5 +9,7 @@ if (Test-Path $local) {
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $dotnet run --project "$PSScriptRoot\tests\PixelArt.Tests" -c Release --no-build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $dotnet run --project "$PSScriptRoot\tests\PixelArt.Generation.Tests" -c Release --no-build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $dotnet run --project "$PSScriptRoot\tests\PixelArt.App.Tests" -c Release --no-build
 exit $LASTEXITCODE

@@ -28,7 +28,6 @@ public static class ImageFiles
         int width = Math.Max(1, (int)Math.Round(image.Width * ratio));
         int height = Math.Max(1, (int)Math.Round(image.Height * ratio));
         var document = new PixelDocument(width, height);
-        var colors = new HashSet<int>();
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
         {
@@ -38,11 +37,8 @@ public static class ImageFiles
             // У полностью прозрачных пикселей нормализуем скрытые RGB-компоненты.
             if ((color >>> 24) == 0) color = 0;
             document.SetPixel(x, y, color);
-            if (colors.Count < 256) colors.Add(color);
         }
-        document.Palette.Clear();
-        document.Palette.AddRange(colors);
-        if (document.Palette.Count < 2) document.SetPaletteSize(2);
+        // Импорт сохраняет стандартную палитру документа; цвета изображения остаются на холсте.
         return document;
     }
 

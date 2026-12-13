@@ -13,7 +13,7 @@ internal static class Program
     private static int failed;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
         string folder = Path.Combine(Path.GetTempPath(), "PixelArt.App.Tests-" + Guid.NewGuid());
@@ -120,6 +120,204 @@ internal static class Program
                 Mouse(canvas, "OnMouseDown", At(2, 2)); canvas.CancelGesture();
                 Equal(0, session.Document.GetPixel(2, 2)); Check(!session.IsEditing);
                 form.Close();
+            });
+            Test("UI: выделение не меняет документ, Delete и история", () =>
+            {
+                var document = new PixelDocument(8, 8);
+                document.SetPixel(1, 1, Color.Red.ToArgb());
+                document.SetPixel(7, 7, Color.Blue.ToArgb());
+                var session = new EditorSession(document);
+                using var form = new Form { ClientSize = new Size(400, 400), ShowInTaskbar = false };
+                var canvas = new CanvasControl(session) { Dock = DockStyle.Fill, Tool = EditorTool.Select };
+                form.Controls.Add(canvas); form.Show(); Application.DoEvents(); canvas.FitToWindow();
+                Point At(int x, int y) => new(36 + x * 41 + 20, 36 + y * 41 + 20);
+                Mouse(canvas, "OnMouseDown", At(3, 3)); Mouse(canvas, "OnMouseUp", At(1, 1));
+                Equal<PixelRegion?>(new PixelRegion(1, 1, 3, 3), canvas.Selection);
+                Check(!session.IsDirty); Check(!session.CanUndo); Check(!session.IsEditing);
+                canvas.DeleteSelection(); Equal(0, session.Document.GetPixel(1, 1));
+                Equal(Color.Blue.ToArgb(), session.Document.GetPixel(7, 7));
+                session.Undo(); Check(!session.IsDirty); Check(!session.CanUndo);
+                session.Redo(); Equal(0, session.Document.GetPixel(1, 1));
+                canvas.ClearSelection(); Check(canvas.Selection == null);
+                session.Undo(); canvas.DeleteSelection(); Check(!session.IsDirty);
+                form.Close();
+            });
+            Test("UI: перенос выделения использует предпросмотр и отменяется одним Undo", () =>
+            {
+                var document = new PixelDocument(8, 8);
+                document.SetPixel(1, 1, Color.Red.ToArgb());
+                var before = document.Clone();
+                var session = new EditorSession(document);
+                using var form = new Form { ClientSize = new Size(400, 400), ShowInTaskbar = false };
+                var canvas = new CanvasControl(session) { Dock = DockStyle.Fill, Tool = EditorTool.Select };
+                form.Controls.Add(canvas); form.Show(); Application.DoEvents(); canvas.FitToWindow();
+                Point At(int x, int y) => new(36 + x * 41 + 20, 36 + y * 41 + 20);
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseUp", At(2, 2));
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseMove", At(4, 3));
+                Check(session.Document.ContentEquals(before)); Check(session.IsEditing);
+                Mouse(canvas, "OnMouseUp", At(4, 3));
+                Equal<PixelRegion?>(new PixelRegion(4, 3, 2, 2), canvas.Selection);
+                Equal(Color.Red.ToArgb(), session.Document.GetPixel(4, 3));
+                Equal(0, session.Document.GetPixel(1, 1)); Check(!session.IsEditing);
+                session.Undo(); Check(session.Document.ContentEquals(before)); Check(!session.CanUndo);
+                session.Redo(); Equal(Color.Red.ToArgb(), session.Document.GetPixel(4, 3));
+                form.Close();
+            });
+            Test("UI: Esc и потеря захвата отменяют перенос и восстанавливают рамку", () =>
+            {
+                var document = new PixelDocument(8, 8); document.SetPixel(1, 1, 7);
+                var before = document.Clone();
+                var session = new EditorSession(document);
+                using var form = new Form { ClientSize = new Size(400, 400), ShowInTaskbar = false };
+                var canvas = new CanvasControl(session) { Dock = DockStyle.Fill, Tool = EditorTool.Select };
+                form.Controls.Add(canvas); form.Show(); Application.DoEvents(); canvas.FitToWindow();
+                Point At(int x, int y) => new(36 + x * 41 + 20, 36 + y * 41 + 20);
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseUp", At(2, 2));
+                var selected = canvas.Selection;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseMove", At(5, 5));
+                    if (attempt == 0) canvas.Escape(); else canvas.Capture = false;
+                    Mouse(canvas, "OnMouseUp", At(5, 5));
+                    Equal(selected, canvas.Selection); Check(!session.IsEditing);
+                    Check(session.Document.ContentEquals(before)); Check(!session.CanUndo);
+                }
+                Mouse(canvas, "OnMouseDown", At(6, 6)); canvas.Escape();
+                Equal(selected, canvas.Selection);
+                canvas.Escape(); Check(canvas.Selection == null);
+                form.Close();
+            });
+            Test("UI: выделение ограничено холстом, щелчок внутри не создает историю", () =>
+            {
+                var session = new EditorSession(new PixelDocument(8, 8));
+                using var form = new Form { ClientSize = new Size(400, 400), ShowInTaskbar = false };
+                var canvas = new CanvasControl(session) { Dock = DockStyle.Fill, Tool = EditorTool.Select };
+                form.Controls.Add(canvas); form.Show(); Application.DoEvents(); canvas.FitToWindow();
+                Point At(int x, int y) => new(36 + x * 41 + 20, 36 + y * 41 + 20);
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseUp", At(2, 2));
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseUp", At(1, 1));
+                Check(!session.CanUndo); Check(!session.IsDirty);
+                Mouse(canvas, "OnMouseDown", At(1, 1)); Mouse(canvas, "OnMouseUp", At(20, 20));
+                Equal<PixelRegion?>(new PixelRegion(6, 6, 2, 2), canvas.Selection);
+                canvas.SelectAll(); Equal<PixelRegion?>(new PixelRegion(0, 0, 8, 8), canvas.Selection);
+                Mouse(canvas, "OnMouseDown", At(0, 0)); Mouse(canvas, "OnMouseUp", At(7, 7));
+                Equal<PixelRegion?>(new PixelRegion(0, 0, 8, 8), canvas.Selection);
+                Check(!session.CanUndo);
+                canvas.ClearSelection();
+                Mouse(canvas, "OnMouseDown", At(7, 7)); Mouse(canvas, "OnMouseUp", At(20, 20));
+                Equal<PixelRegion?>(new PixelRegion(7, 7, 1, 1), canvas.Selection);
+                form.Close();
+            });
+            Test("UI: команды выделения, горячие клавиши и смена инструмента", () =>
+            {
+                var document = new PixelDocument(8, 8); document.SetPixel(0, 0, 7);
+                using var editor = CreateEditor(document, folder);
+                editor.Show(); Application.DoEvents();
+                var controls = Descendants(editor).ToArray();
+                var canvas = controls.OfType<CanvasControl>().Single();
+                var session = GetSession(editor);
+                var processKey = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                void Press(Keys keys) => processKey.Invoke(editor, [new Message(), keys]);
+                canvas.Focus(); Press(Keys.M); Equal(EditorTool.Select, canvas.Tool);
+                Press(Keys.Control | Keys.A);
+                Equal<PixelRegion?>(new PixelRegion(0, 0, 8, 8), canvas.Selection);
+                Press(Keys.Delete); Equal(0, session.Document.GetPixel(0, 0));
+                session.Undo(); Equal(7, session.Document.GetPixel(0, 0));
+                Press(Keys.Control | Keys.D); Check(canvas.Selection == null);
+                Press(Keys.Control | Keys.A); Press(Keys.Escape); Check(canvas.Selection == null);
+                Press(Keys.Control | Keys.A);
+                var sizeInput = controls.OfType<NumericUpDown>().First();
+                sizeInput.Focus(); Press(Keys.Delete); Check(!session.IsDirty);
+                canvas.Focus(); Press(Keys.B);
+                Equal(EditorTool.Pencil, canvas.Tool); Check(canvas.Selection == null);
+                controls.OfType<Button>().Single(button => button.AccessibleName == "Выделение · M").PerformClick();
+                Equal(EditorTool.Select, canvas.Tool);
+                editor.Hide();
+            });
+            Test("UI: Plugins -> gray_filter доступен только с выделением, ПКМ не рисует", () =>
+            {
+                var document = new PixelDocument(8, 8); document.SetPixel(0, 0, 7);
+                using var editor = CreateEditor(document, folder);
+                editor.Show(); Application.DoEvents();
+                var canvas = Descendants(editor).OfType<CanvasControl>().Single();
+                var session = GetSession(editor);
+                var menu = canvas.ContextMenuStrip!;
+                var pluginsMenu = menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Plugins");
+                var gray = pluginsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "gray_filter");
+                menu.Show(canvas, new Point(10, 10)); Check(!gray.Enabled); menu.Close();
+                Throws<InvalidOperationException>(() => editor.RunPlugin(new GrayFilterPlugin()));
+                typeof(CanvasControl).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(canvas, [new MouseEventArgs(MouseButtons.Right, 1, canvas.Width / 2, canvas.Height / 2, 0)]);
+                Check(!session.IsDirty); Check(!session.IsEditing); Check(!session.CanUndo);
+                canvas.SelectAll();
+                menu.Show(canvas, new Point(10, 10)); Check(gray.Enabled); menu.Close();
+                canvas.ClearSelection();
+                menu.Show(canvas, new Point(10, 10)); Check(!gray.Enabled); menu.Close();
+                editor.Hide();
+            });
+            Test("UI: gray_filter показывает копию, применение поддерживает Undo и Redo", () =>
+            {
+                var document = new PixelDocument(8, 8);
+                document.SetPixel(0, 0, unchecked((int)0x80123456));
+                document.SetPixel(7, 7, Color.Red.ToArgb());
+                using var editor = CreateEditor(document, folder);
+                editor.Show(); Application.DoEvents();
+                var canvas = Descendants(editor).OfType<CanvasControl>().Single();
+                var session = GetSession(editor);
+                var before = session.Document.Clone();
+                canvas.Tool = EditorTool.Select;
+                float zoom = canvas.ZoomPercent / 100f;
+                Point At(int x, int y) => new((int)((canvas.Width - 8 * zoom) / 2 + (x + 0.5f) * zoom),
+                    (int)((canvas.Height - 8 * zoom) / 2 + (y + 0.5f) * zoom));
+                Mouse(canvas, "OnMouseDown", At(0, 0)); Mouse(canvas, "OnMouseUp", At(1, 1));
+                var selection = canvas.Selection;
+                var pluginsMenu = (ToolStripMenuItem)canvas.ContextMenuStrip!.Items[0];
+                var gray = (ToolStripMenuItem)pluginsMenu.DropDownItems[0];
+                CheckPluginPreview(() => gray.PerformClick(), dialog =>
+                {
+                    Check(session.Document.ContentEquals(before)); Check(!session.IsDirty); Check(!session.CanUndo);
+                    var previewCanvas = Descendants(dialog).OfType<CanvasControl>().Single();
+                    Equal(EditorTool.Pan, previewCanvas.Tool);
+                    var previewSession = (EditorSession)typeof(CanvasControl)
+                        .GetField("session", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(previewCanvas)!;
+                    Equal(unchecked((int)0x80343434), previewSession.Document.GetPixel(0, 0));
+                    Equal(Color.Red.ToArgb(), previewSession.Document.GetPixel(7, 7));
+                }, "ApplyPlugin");
+                Equal(unchecked((int)0x80343434), session.Document.GetPixel(0, 0));
+                Equal(Color.Red.ToArgb(), session.Document.GetPixel(7, 7));
+                Equal(selection, canvas.Selection); Check(session.IsDirty);
+                session.Undo(); Check(session.Document.ContentEquals(before)); Check(!session.CanUndo);
+                session.Redo(); Equal(unchecked((int)0x80343434), session.Document.GetPixel(0, 0));
+                editor.Hide();
+            });
+            Test("UI: отмена и закрытие предпросмотра не меняют документ и историю", () =>
+            {
+                using var editor = CreateEditor(new PixelDocument(2, 2), folder);
+                editor.Show(); Application.DoEvents();
+                var canvas = Descendants(editor).OfType<CanvasControl>().Single();
+                var session = GetSession(editor);
+                session.Apply(doc => doc.SetPixel(0, 0, Color.Red.ToArgb()));
+                var before = session.Document.Clone();
+                canvas.SelectAll(); var selection = canvas.Selection;
+                foreach (string? button in new string?[] { "CancelPlugin", null })
+                {
+                    CheckPluginPreview(() => editor.RunPlugin(new GrayFilterPlugin()),
+                        _ => Check(session.Document.ContentEquals(before)), button);
+                    Check(session.Document.ContentEquals(before)); Equal(selection, canvas.Selection);
+                    Check(session.IsDirty); Check(!session.IsEditing);
+                }
+                session.Undo(); Check(!session.IsDirty); Check(!session.CanUndo); Check(session.CanRedo);
+                editor.Hide();
+            });
+            Test("UI: gray_filter без изменений не добавляет действие Undo", () =>
+            {
+                var document = new PixelDocument(1, 1); document.SetPixel(0, 0, Color.Gray.ToArgb());
+                using var editor = CreateEditor(document, folder);
+                editor.Show(); Application.DoEvents();
+                Descendants(editor).OfType<CanvasControl>().Single().SelectAll();
+                CheckPluginPreview(() => editor.RunPlugin(new GrayFilterPlugin()), _ => { }, "ApplyPlugin");
+                Check(!GetSession(editor).IsDirty); Check(!GetSession(editor).CanUndo);
+                editor.Hide();
             });
             Test("UI: пробел временно включает панорамирование", () =>
             {
@@ -400,6 +598,117 @@ internal static class Program
                 finally { File.SetAttributes(project.FilePath, attributes); }
                 editor.SaveCurrentProject(); Check(!session.IsDirty); Equal(9, library.Load(project.Id).GetPixel(0, 0));
             });
+            Test("Генерация: меню главной и блокировка недоступной папки", () =>
+            {
+                var library = new ProjectLibrary(Path.Combine(folder, "generator-menu"));
+                using var home = new HomeForm(new AppSettings(), library);
+                home.Show(); Application.DoEvents();
+                var button = Descendants(home).OfType<Button>().Single(item => item.Name == "GenerationPlugins");
+                button.PerformClick();
+                var menu = (ContextMenuStrip)typeof(HomeForm).GetField("generationMenu", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(home)!;
+                Check(menu.Visible); Check(menu.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == "anime_face"));
+                menu.Close();
+                string connected = Path.Combine(folder, "generator-unavailable"); Directory.CreateDirectory(connected);
+                home.ConnectProjectFolder(connected); Directory.Delete(connected); home.RefreshProjects();
+                Check(!button.Enabled);
+                home.Hide();
+            });
+            Test("Генерация: фон, прогресс, остановка кнопкой и отсутствие проекта", () =>
+            {
+                int uiThread = Environment.CurrentManagedThreadId;
+                bool background = false, cancelled = false, responsive = false;
+                var plugin = new TestGenerator((progress, token) =>
+                {
+                    background = Environment.CurrentManagedThreadId != uiThread;
+                    progress?.Report(new GenerationProgress(1, 50, "Test generation"));
+                    token.WaitHandle.WaitOne(); cancelled = true; token.ThrowIfCancellationRequested();
+                    return new PixelDocument(100, 100);
+                });
+                var library = new ProjectLibrary(Path.Combine(folder, "generator-cancel"));
+                using var home = new HomeForm(new AppSettings(), library, generationPlugins: [plugin]);
+                home.Show(); Application.DoEvents();
+                RunGenerationUi(() => home.GenerateProject(plugin), dialog =>
+                {
+                    var controls = Descendants(dialog).ToArray();
+                    if (controls.OfType<ProgressBar>().Single().Value != 1) return;
+                    responsive = true;
+                    controls.OfType<Button>().Single(button => button.Name == "CancelGeneration").PerformClick();
+                });
+                Check(background && cancelled && responsive); Equal(0, library.GetProjects().Count);
+                Check(!Directory.Exists(library.RootPath)); home.Hide();
+            });
+            Test("Генерация: закрытие окна отменяет работу и не возвращает изображение", () =>
+            {
+                bool cancelled = false;
+                var plugin = new TestGenerator((progress, token) =>
+                {
+                    progress?.Report(new GenerationProgress(1, 50, "Started"));
+                    token.WaitHandle.WaitOne(); cancelled = true; token.ThrowIfCancellationRequested();
+                    return new PixelDocument(100, 100);
+                });
+                using var dialog = new GenerationDialog(plugin);
+                DialogResult result = DialogResult.None;
+                RunGenerationUi(() => result = dialog.ShowDialog(), window =>
+                {
+                    if (Descendants(window).OfType<ProgressBar>().Single().Value == 1) window.Close();
+                });
+                Equal(DialogResult.Cancel, result); Check(cancelled); Check(dialog.Document == null);
+            });
+            Test("Генерация: ошибка плагина отображается без создания проекта", () =>
+            {
+                var plugin = new TestGenerator((_, _) => throw new InvalidDataException("broken test model"));
+                var library = new ProjectLibrary(Path.Combine(folder, "generator-error"));
+                using var home = new HomeForm(new AppSettings(), library, generationPlugins: [plugin]);
+                home.Show(); Application.DoEvents();
+                bool errorShown = false;
+                RunGenerationUi(() => home.GenerateProject(plugin), dialog =>
+                {
+                    if (!Descendants(dialog).OfType<Label>().Any(label => label.Text.Contains("broken test model"))) return;
+                    errorShown = true;
+                    Descendants(dialog).OfType<Button>().Single(button => button.Name == "CancelGeneration").PerformClick();
+                });
+                Check(errorShown); Equal(0, library.GetProjects().Count); home.Hide();
+            });
+            Test("Генерация: успешный плагин сохраняет проект в выбранную папку и открывает редактор", () =>
+            {
+                var plugin = new TestGenerator((progress, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var document = new PixelDocument(100, 100); document.SetPixel(0, 0, Color.Red.ToArgb());
+                    return document;
+                });
+                var library = new ProjectLibrary(Path.Combine(folder, "generator-local"));
+                string connected = Path.Combine(folder, "generator-connected"); Directory.CreateDirectory(connected);
+                var destination = new ProjectLibrary(connected, true);
+                using var home = new HomeForm(new AppSettings(), library, generationPlugins: [plugin]);
+                home.Show(); Application.DoEvents(); home.ConnectProjectFolder(connected);
+                bool opened = false;
+                RunGenerationUi(() => home.GenerateProject(plugin), _ => { }, editor =>
+                {
+                    opened = true;
+                    var session = GetSession(editor);
+                    Equal(100, session.Document.Width); Equal(100, session.Document.Height);
+                    Equal(Color.Red.ToArgb(), session.Document.GetPixel(0, 0)); Check(!session.IsDirty);
+                    Equal(1, destination.GetProjects().Count); editor.Close();
+                });
+                Check(opened); Check(home.Visible); Equal(0, library.GetProjects().Count);
+                var project = destination.GetProjects().Single(); Equal(plugin.Name, project.Name);
+                Equal(Color.Red.ToArgb(), destination.Load(project.Id).GetPixel(0, 0)); home.Hide();
+            });
+            Test("Генерация: Esc отменяет работу", () =>
+            {
+                var plugin = new TestGenerator((_, token) =>
+                {
+                    token.WaitHandle.WaitOne(); token.ThrowIfCancellationRequested();
+                    return new PixelDocument(100, 100);
+                });
+                using var dialog = new GenerationDialog(plugin);
+                DialogResult result = DialogResult.None;
+                RunGenerationUi(() => result = dialog.ShowDialog(), window =>
+                    typeof(GenerationDialog).GetMethod("ProcessCmdKey", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .Invoke(window, [new Message(), Keys.Escape]));
+                Equal(DialogResult.Cancel, result); Check(dialog.Document == null);
+            });
             Test("UI: главная, пустая библиотека, карточки, поврежденный файл", () =>
             {
                 var library = new ProjectLibrary(Path.Combine(folder, "home-gallery"));
@@ -619,6 +928,39 @@ internal static class Program
                 Equal(1, RunCli([Path.Combine(folder, "missing.png")]).Code);
                 Equal(0, RunCli(["--help"]).Code);
             });
+            if (args.Contains("--model"))
+            {
+                Test("Генерация: реальная ONNX-модель через меню главной до сохраненного проекта", () =>
+                {
+                    var library = new ProjectLibrary(Path.Combine(folder, "real-generated-project"));
+                    using var home = new HomeForm(new AppSettings(), library);
+                    home.Show(); Application.DoEvents();
+                    var menu = (ContextMenuStrip)typeof(HomeForm).GetField("generationMenu", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(home)!;
+                    bool opened = false, progressPainted = false;
+                    RunGenerationUi(() => ((ToolStripMenuItem)menu.Items[0]).PerformClick(), dialog =>
+                    {
+                        if (Descendants(dialog).OfType<Label>().Any(label => label.Text.Contains("Не удалось")))
+                            throw new Exception("The real model failed in the generation dialog.");
+                        if (!progressPainted && Descendants(dialog).OfType<ProgressBar>().Single().Value >= 1)
+                        {
+                            progressPainted = true;
+                            using var image = new Bitmap(dialog.Width, dialog.Height);
+                            dialog.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                            image.Save(Path.Combine(FindRoot(), "artifacts", "generation-progress.png"), ImageFormat.Png);
+                        }
+                    }, editor =>
+                    {
+                        opened = true;
+                        Equal(100, GetSession(editor).Document.Width);
+                        Equal(100, GetSession(editor).Document.Height);
+                        Check(!GetSession(editor).IsDirty); editor.Close();
+                    }, timeoutSeconds: 120);
+                    Check(opened && progressPainted);
+                    var project = library.GetProjects().Single(); Equal("anime_face", project.Name);
+                    Check(library.Load(project.Id).CopyPixels().Distinct().Count() > 100);
+                    home.Hide();
+                });
+            }
             Test("Диалоги чисел: отрицательный сдвиг и размеры", () =>
             {
                 using var move = new NumberDialog("Move", "X", -3, -256, 256, "Y", 7);
@@ -660,6 +1002,69 @@ internal static class Program
         var watch = Stopwatch.StartNew();
         while (!condition() && watch.ElapsedMilliseconds < timeout) { Application.DoEvents(); Thread.Sleep(10); }
         Check(condition());
+    }
+
+    private static void CheckPluginPreview(Action run, Action<PluginPreviewDialog> inspect, string? buttonName)
+    {
+        bool opened = false;
+        Exception? failure = null;
+        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.OfType<PluginPreviewDialog>().FirstOrDefault();
+            if (dialog == null) return;
+            timer.Stop();
+            opened = true;
+            try
+            {
+                inspect(dialog);
+                if (buttonName == null) dialog.Close();
+                else Descendants(dialog).OfType<Button>().Single(button => button.Name == buttonName).PerformClick();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                dialog.DialogResult = DialogResult.Cancel;
+            }
+        };
+        timer.Start();
+        run();
+        Check(opened);
+        if (failure != null) throw new Exception("Plugin preview check failed.", failure);
+    }
+
+    private static void RunGenerationUi(Action start, Action<GenerationDialog> tick, Action<MainForm>? editorTick = null, int timeoutSeconds = 10)
+    {
+        Exception? failure = null;
+        var watch = Stopwatch.StartNew();
+        using var timer = new System.Windows.Forms.Timer { Interval = 25 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.OfType<GenerationDialog>().FirstOrDefault();
+            var editor = Application.OpenForms.OfType<MainForm>().FirstOrDefault();
+            try
+            {
+                if (watch.Elapsed > TimeSpan.FromSeconds(timeoutSeconds)) throw new TimeoutException("Generation UI did not finish.");
+                if (dialog != null) tick(dialog);
+                else if (editor != null) editorTick?.Invoke(editor);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                dialog?.Close();
+                editor?.Close();
+            }
+        };
+        timer.Start();
+        start();
+        if (failure != null) throw new Exception("Generation UI check failed.", failure);
+    }
+
+    private sealed class TestGenerator(Func<IProgress<GenerationProgress>?, CancellationToken, PixelDocument> generate) : ProjectGeneratorPlugin
+    {
+        public override string Name => "test_face";
+        protected override PixelDocument GenerateDocument(IProgress<GenerationProgress>? progress, CancellationToken cancellationToken) =>
+            generate(progress, cancellationToken);
     }
 
     private static MainForm CreateEditor(PixelDocument document, string folder)

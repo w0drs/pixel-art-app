@@ -38,6 +38,112 @@ try
         Equal(3, doc.GetPixel(0, 0));
         Throws<ArgumentException>(() => doc.SetPixels([1, 2]));
     });
+    Test("Выделение: углы включаются, обратное направление и один пиксель", () =>
+    {
+        var region = PixelRegion.FromCorners(4, 5, 2, 1);
+        Equal(new PixelRegion(2, 1, 3, 5), region);
+        Check(region.Contains(4, 5)); Check(!region.Contains(5, 5));
+        Equal(new PixelRegion(3, 2, 1, 1), PixelRegion.FromCorners(3, 2, 3, 2));
+    });
+    Test("Выделение: удаление не меняет соседние пиксели и палитру", () =>
+    {
+        var document = new PixelDocument(3, 2);
+        document.SetPixels([1, 2, 3, 4, 5, 6]);
+        int[] palette = document.Palette.ToArray();
+        SelectionOperations.Delete(document, new PixelRegion(1, 0, 1, 2));
+        Check(document.CopyPixels().SequenceEqual(new[] { 1, 0, 3, 4, 0, 6 }));
+        Check(document.Palette.SequenceEqual(palette));
+    });
+    Test("Выделение: перенос с перекрытием работает в обе стороны на копии", () =>
+    {
+        var document = new PixelDocument(5, 1);
+        document.SetPixels([1, 2, 3, 4, 5]);
+        var right = SelectionOperations.Move(document, new PixelRegion(0, 0, 3, 1), 1, 0);
+        Check(right.CopyPixels().SequenceEqual(new[] { 0, 1, 2, 3, 5 }));
+        var left = SelectionOperations.Move(document, new PixelRegion(1, 0, 3, 1), -1, 0);
+        Check(left.CopyPixels().SequenceEqual(new[] { 2, 3, 4, 0, 5 }));
+        Check(document.CopyPixels().SequenceEqual(new[] { 1, 2, 3, 4, 5 }));
+        Check(right.Palette.SequenceEqual(document.Palette));
+    });
+    Test("Выделение: перенос прозрачности, вертикальный сдвиг и нулевой сдвиг", () =>
+    {
+        var document = new PixelDocument(2, 3);
+        document.SetPixels([7, 0, 8, 9, 1, 2]);
+        var moved = SelectionOperations.Move(document, new PixelRegion(0, 0, 2, 1), 0, 2);
+        Check(moved.CopyPixels().SequenceEqual(new[] { 0, 0, 8, 9, 7, 0 }));
+        Check(SelectionOperations.Move(document, new PixelRegion(0, 0, 2, 3), 0, 0).ContentEquals(document));
+    });
+    Test("Выделение: неверные области и перенос за холст отклоняются", () =>
+    {
+        var document = new PixelDocument(4, 4);
+        var before = document.Clone();
+        PixelRegion[] invalid = [new(-1, 0, 1, 1), new(0, 0, 0, 1), new(3, 3, 2, 2), new(0, 0, int.MaxValue, 1)];
+        foreach (var region in invalid)
+            Throws<ArgumentOutOfRangeException>(() => SelectionOperations.Delete(document, region));
+        Throws<ArgumentOutOfRangeException>(() => SelectionOperations.Move(document, new PixelRegion(1, 1, 2, 2), 2, 0));
+        Check(before.ContentEquals(document));
+    });
+    Test("Выделение: удаление и перенос участвуют в истории", () =>
+    {
+        var document = new PixelDocument(3, 1);
+        document.SetPixels([7, 8, 9]);
+        var session = new EditorSession(document);
+        session.Apply(doc => SelectionOperations.Delete(doc, new PixelRegion(1, 0, 1, 1)));
+        session.Undo(); Check(!session.IsDirty);
+        session.Transform(doc => SelectionOperations.Move(doc, new PixelRegion(0, 0, 1, 1), 2, 0));
+        Equal(7, session.Document.GetPixel(2, 0));
+        session.Undo(); Check(!session.IsDirty);
+        session.Redo(); Equal(0, session.Document.GetPixel(0, 0));
+    });
+    Test("Плагин: gray_filter усредняет RGB с целочисленным делением", () =>
+    {
+        var document = new PixelDocument(5, 1);
+        document.SetPixels([unchecked((int)0xFFFF0000), unchecked((int)0xFF010204),
+            unchecked((int)0xFF000000), unchecked((int)0xFFFFFFFF), unchecked((int)0xFF123456)]);
+        var plugin = new GrayFilterPlugin();
+        Equal("gray_filter", plugin.Name);
+        var result = plugin.CreatePreview(document, new PixelRegion(0, 0, 5, 1));
+        int[] expected = [unchecked((int)0xFF555555), unchecked((int)0xFF020202),
+            unchecked((int)0xFF000000), unchecked((int)0xFFFFFFFF), unchecked((int)0xFF343434)];
+        Check(result.CopyPixels().SequenceEqual(expected));
+    });
+    Test("Плагин: только выделение, исходник и палитра не изменяются", () =>
+    {
+        var document = new PixelDocument(3, 2);
+        document.SetPixels(Enumerable.Repeat(unchecked((int)0xFFFF0000), 6).ToArray());
+        var before = document.Clone();
+        var result = new GrayFilterPlugin().CreatePreview(document, new PixelRegion(1, 0, 1, 2));
+        Equal(unchecked((int)0xFF555555), result.GetPixel(1, 0));
+        Equal(unchecked((int)0xFF555555), result.GetPixel(1, 1));
+        Equal(document.GetPixel(0, 0), result.GetPixel(0, 0));
+        Equal(document.GetPixel(2, 1), result.GetPixel(2, 1));
+        Check(document.ContentEquals(before)); Check(result.Palette.SequenceEqual(document.Palette));
+        result.Palette[0] = 0; Check(document.ContentEquals(before));
+    });
+    Test("Плагин: альфа сохраняется, в том числе у прозрачных пикселей", () =>
+    {
+        var document = new PixelDocument(3, 1);
+        document.SetPixels([unchecked((int)0x80123456), 0x00123456, 0]);
+        var result = new GrayFilterPlugin().CreatePreview(document, new PixelRegion(0, 0, 3, 1));
+        Equal(unchecked((int)0x80343434), result.GetPixel(0, 0));
+        Equal(0x00343434, result.GetPixel(1, 0)); Equal(0, result.GetPixel(2, 0));
+    });
+    Test("Плагин: без выделения и с неверной областью запуск запрещен", () =>
+    {
+        var document = new PixelDocument(2, 2);
+        var plugin = new GrayFilterPlugin();
+        Throws<InvalidOperationException>(() => plugin.CreatePreview(document, null));
+        Throws<ArgumentOutOfRangeException>(() => plugin.CreatePreview(document, new PixelRegion(1, 1, 2, 2)));
+        Check(document.CopyPixels().All(color => color == 0));
+    });
+    Test("Плагин: ошибка обработки не повреждает исходник", () =>
+    {
+        var document = new PixelDocument(1, 1);
+        document.SetPixel(0, 0, 7);
+        var before = document.Clone();
+        Throws<InvalidOperationException>(() => new FailingPlugin().CreatePreview(document, new PixelRegion(0, 0, 1, 1)));
+        Check(document.ContentEquals(before));
+    });
     Test("Линия во всех восьми направлениях", () =>
     {
         (int X, int Y)[] ends = [(0, 0), (4, 0), (8, 0), (0, 4), (8, 4), (0, 8), (4, 8), (8, 8)];
@@ -542,4 +648,16 @@ void Throws<T>(Action action) where T : Exception
 {
     try { action(); } catch (T) { return; }
     throw new Exception("Ожидалось исключение " + typeof(T).Name);
+}
+
+sealed class FailingPlugin : ImagePlugin
+{
+    public override string Name => "failing_test_plugin";
+
+    protected override void Process(PixelDocument document, PixelRegion selection)
+    {
+        document.SetPixel(selection.X, selection.Y, 0);
+        document.Palette.Clear();
+        throw new InvalidOperationException("Test plugin failure.");
+    }
 }

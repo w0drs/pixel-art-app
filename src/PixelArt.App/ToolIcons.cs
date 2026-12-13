@@ -58,6 +58,10 @@ public static class ToolIcons
                 g.FillRectangle(accent, 3, 21, 5, 5);
                 g.FillRectangle(accent, 21, 3, 5, 5);
                 break;
+            case EditorTool.Select:
+                pen.DashStyle = DashStyle.Dash;
+                g.DrawRectangle(pen, 4, 4, 20, 20);
+                break;
             case EditorTool.Rectangle:
                 g.DrawRectangle(pen, 4, 6, 20, 16);
                 break;

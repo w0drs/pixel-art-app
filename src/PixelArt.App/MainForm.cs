@@ -23,6 +23,8 @@ public sealed class MainForm : Form
     private readonly ToolStripMenuItem redoItem = new("Повторить");
     private readonly ToolStripMenuItem gridItem = new("Пиксельная сетка");
     private readonly ToolTip tips = new();
+    private readonly ImagePlugin[] plugins = [new GrayFilterPlugin()];
+    private readonly ContextMenuStrip canvasMenu = new();
     private readonly ProjectLibrary library;
     private LibraryProject libraryProject;
     private PixelDocument lastDiskDocument;
@@ -54,6 +56,7 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         BuildInterface();
+        BuildPluginMenu();
         session.Changed += (_, _) =>
         {
             autoSaveError = null;
@@ -83,6 +86,38 @@ public sealed class MainForm : Form
         FormClosing += OnClosing;
         UpdateInterface();
         SelectTool(EditorTool.Pencil);
+    }
+
+    private void BuildPluginMenu()
+    {
+        var pluginsMenu = new ToolStripMenuItem("Plugins");
+        canvasMenu.Items.Add(pluginsMenu);
+        foreach (var plugin in plugins)
+        {
+            var item = new ToolStripMenuItem(plugin.Name);
+            item.Click += (_, _) => Run(() => RunPlugin(plugin));
+            pluginsMenu.DropDownItems.Add(item);
+        }
+        canvasMenu.Opening += (_, _) =>
+        {
+            bool canRun = canvas.Selection != null && !session.IsEditing;
+            foreach (ToolStripItem item in pluginsMenu.DropDownItems) item.Enabled = canRun;
+            pluginsMenu.ToolTipText = canRun ? "" : "Сначала выделите область изображения (M).";
+        };
+        canvas.ContextMenuStrip = canvasMenu;
+    }
+
+    public void RunPlugin(ImagePlugin plugin)
+    {
+        ArgumentNullException.ThrowIfNull(plugin);
+        canvas.CancelGesture();
+        if (canvas.Selection is not { } selection)
+            throw new InvalidOperationException("Сначала выделите область изображения (M).");
+
+        var result = plugin.CreatePreview(session.Document, selection);
+        using var dialog = new PluginPreviewDialog(plugin.Name, result);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            session.Transform(_ => result);
     }
 
     private static bool IsProject(string? path) => path != null &&
@@ -120,6 +155,7 @@ public sealed class MainForm : Form
         AddToolButton(toolbar, "+90°", () => Rotate(true));
         AddToolButton(toolbar, "Сдвиг", MoveImage);
         toolbar.Items.Add(new ToolStripSeparator());
+        AddToolButton(toolbar, "Сетка", ToggleGrid);
         AddToolButton(toolbar, "Вписать", canvas.FitToWindow);
         AddToolButton(toolbar, "Экспорт PNG", ExportPng);
         Controls.Add(toolbar);
@@ -132,7 +168,8 @@ public sealed class MainForm : Form
         (EditorTool Tool, string Name)[] tools = [
             (EditorTool.Pencil, "Карандаш · B"), (EditorTool.Eraser, "Ластик · E"),
             (EditorTool.Smudge, "Смещение пятна · S"), (EditorTool.Fill, "Заливка · F"),
-            (EditorTool.Picker, "Пипетка · I"), (EditorTool.Pan, "Рука · H")
+            (EditorTool.Picker, "Пипетка · I"), (EditorTool.Pan, "Рука · H"),
+            (EditorTool.Select, "Выделение · M")
         ];
         foreach (var entry in tools)
         {
@@ -213,7 +250,7 @@ public sealed class MainForm : Form
         tips.SetToolTip(addCurrent, "Добавить основной цвет, в том числе выбранный пипеткой или прозрачный. Палитра хранится в проекте.");
         sidebar.Controls.Add(addCurrent);
         sidebar.Controls.Add(palette);
-        sidebar.Controls.Add(new Label { Text = "ЛКМ — основной цвет\nПКМ — второй цвет\nДвойной щелчок — изменить цвет\n\nКолесо — масштаб\nПробел + ЛКМ / средняя — сдвиг вида\nF1 — вся справка", AutoSize = true,
+        sidebar.Controls.Add(new Label { Text = "ЛКМ — основной цвет\nПКМ на холсте — Plugins\nX — обмен основного и второго\nДвойной щелчок — изменить цвет\n\nM — выделение, Delete — удалить\nВнутри рамки — перенос\nEsc — отменить / снять рамку\n\nКолесо — масштаб\nПробел + ЛКМ / средняя — сдвиг вида\nF1 — вся справка", AutoSize = true,
             ForeColor = Color.FromArgb(93, 111, 103), Margin = new Padding(0, 12, 0, 20), Font = new Font("Segoe UI", 9) });
     }
 
@@ -234,6 +271,11 @@ public sealed class MainForm : Form
         redoItem.ShortcutKeys = Keys.Control | Keys.Y;
         redoItem.Click += (_, _) => Run(session.Redo);
         edit.DropDownItems.AddRange([undoItem, redoItem]);
+        edit.DropDownItems.Add(new ToolStripSeparator());
+        AddMenu(edit, "Выделить всё", Keys.Control | Keys.A, SelectWholeCanvas);
+        AddMenu(edit, "Снять выделение", Keys.Control | Keys.D, canvas.ClearSelection);
+        AddMenu(edit, "Удалить выделенные пиксели", Keys.None, canvas.DeleteSelection);
+        edit.DropDownItems.Add(new ToolStripSeparator());
         AddMenu(edit, "Копировать изображение", Keys.Control | Keys.C, CopyImage);
         AddMenu(edit, "Импорт из буфера…", Keys.Control | Keys.V, PasteImage);
         var image = new ToolStripMenuItem("Изображение");
@@ -319,8 +361,16 @@ public sealed class MainForm : Form
         }
     }
 
+    private void SelectWholeCanvas()
+    {
+        SelectTool(EditorTool.Select);
+        canvas.SelectAll();
+        canvas.Focus();
+    }
+
     private void SelectTool(EditorTool tool)
     {
+        if (tool != EditorTool.Select) canvas.ClearSelection();
         canvas.Tool = tool;
         canvas.SetSpacePan(false);
         smudgeSizeRow.Visible = smudgeStrengthRow.Visible = tool == EditorTool.Smudge;
@@ -437,6 +487,7 @@ public sealed class MainForm : Form
         libraryProject = next;
         lastDiskDocument = document.Clone();
         autoSaveError = null;
+        canvas.ClearSelection();
         session.Load(document);
         canvas.FitToWindow();
         canvas.Focus();
@@ -498,6 +549,7 @@ public sealed class MainForm : Form
 
     private void Rotate(bool clockwise)
     {
+        canvas.ClearSelection();
         session.Transform(doc => RasterDrawing.Rotate(doc, clockwise));
         canvas.FitToWindow();
     }
@@ -507,7 +559,10 @@ public sealed class MainForm : Form
         using var dialog = new NumberDialog("Сдвиг: края обрезаются, пустота прозрачная", "По X (вправо +)", 0, -256, 256,
             "По Y (вниз +)", 0);
         if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            canvas.ClearSelection();
             session.Transform(doc => RasterDrawing.Move(doc, dialog.First, dialog.Second));
+        }
     }
 
     private void CopyImage()
@@ -540,9 +595,13 @@ public sealed class MainForm : Form
     }
 
     private void ShowHelp() => MessageBox.Show(this, CommandLine.HelpText + "\n\n" +
-        "Инструменты: B карандаш, E ластик, S смещение пятна, F заливка, I пипетка, L линия, R прямоугольник, O эллипс, T сетка, H рука.\n" +
+        "Инструменты: B карандаш, E ластик, S смещение пятна, F заливка, I пипетка, L линия, R прямоугольник, O эллипс, T сетка, H рука, M выделение.\n" +
+        "Выделение: ЛКМ — рамка, перетаскивание внутри — перенос; Delete — удалить, Ctrl+A — всё, Ctrl+D — снять.\n" +
+        "Перенос: отпускание мыши — применить, Esc — отменить. Esc без жеста снимает выделение.\n" +
         "X — поменять цвета. G — показать/скрыть сетку. Esc — отменить текущий штрих.\n" +
-        "ЛКМ / ПКМ — основной / второй цвет. Колесо — зум к указателю, пробел + ЛКМ или средняя кнопка — панорамирование.\n" +
+        "ЛКМ — основной цвет; ПКМ на холсте — Plugins → gray_filter (нужно выделение). X — обмен цветов.\n" +
+        "Плагин показывает копию: «Применить» — одно действие Undo, «Отмена» — без изменений.\n" +
+        "Колесо — зум к указателю, пробел + ЛКМ или средняя кнопка — панорамирование.\n" +
         "Кнопки инструментов — с иконками и подсказками. Стрелка у фигур открывает список. Размер карандаша/ластика: 1–32 px.\n" +
         "Ctrl+N / O / S — новый / открыть / сохранить; Ctrl+Shift+S — сохранить внешнюю копию.\n" +
         "Ctrl+Z / Y — отменить / повторить; Ctrl+E — PNG; Ctrl+C / V — буфер обмена; Ctrl+0 — вписать.\n" +
@@ -555,16 +614,20 @@ public sealed class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == Keys.Escape) { canvas.SetSpacePan(false); canvas.CancelGesture(); return true; }
+        if (keyData == Keys.Escape) { canvas.Escape(); return true; }
+        bool editingText = ActiveControl is NumericUpDown or ComboBox or TextBoxBase;
+        if (!editingText && keyData == (Keys.Control | Keys.A)) { SelectWholeCanvas(); return true; }
+        if (!editingText && keyData == (Keys.Control | Keys.D)) { canvas.ClearSelection(); return true; }
         // Буквенные инструменты не должны мешать вводу в числовые поля и списки.
-        if (ActiveControl is not (NumericUpDown or ComboBox or TextBoxBase) && (keyData & Keys.Modifiers) == Keys.None)
+        if (!editingText && (keyData & Keys.Modifiers) == Keys.None)
         {
+            if (keyData == Keys.Delete) { canvas.DeleteSelection(); return true; }
             if (keyData == Keys.Space) { canvas.Focus(); canvas.SetSpacePan(true); return true; }
             var tool = keyData switch
             {
                 Keys.B => EditorTool.Pencil, Keys.E => EditorTool.Eraser, Keys.S => EditorTool.Smudge, Keys.F => EditorTool.Fill,
                 Keys.I => EditorTool.Picker, Keys.L => EditorTool.Line, Keys.R => EditorTool.Rectangle,
-                Keys.O => EditorTool.Ellipse, Keys.T => EditorTool.Grid, Keys.H => EditorTool.Pan,
+                Keys.O => EditorTool.Ellipse, Keys.T => EditorTool.Grid, Keys.H => EditorTool.Pan, Keys.M => EditorTool.Select,
                 _ => (EditorTool?)null
             };
             if (tool != null) { canvas.CancelGesture(); SelectTool(tool.Value); return true; }
@@ -598,6 +661,7 @@ public sealed class MainForm : Form
         {
             autoSaveTimer.Dispose();
             tips.Dispose();
+            canvasMenu.Dispose();
             foreach (var image in toolIcons.Values) image.Dispose();
         }
         base.Dispose(disposing);
